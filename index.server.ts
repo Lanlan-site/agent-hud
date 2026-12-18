@@ -6,6 +6,7 @@ import {
   getSummaryModelLabel,
   getSummaryUsage,
   setSummarySettings,
+  subscribeSummaryEvents,
   updateAgentSummary,
 } from "./server/summary";
 import { clientLogRpc } from "./shared/diagnostics";
@@ -14,6 +15,7 @@ import { projectIconRpc } from "./shared/project";
 import { summarySettings } from "./shared/settings";
 import {
   agentSummaryClaimRpc,
+  agentSummaryEventsSubscription,
   agentSummaryInfoRpc,
   agentSummaryRpc,
 } from "./shared/summary";
@@ -30,6 +32,22 @@ export default function contribute(server: PluginServerContext) {
     updateAgentSummary(input, context.paseo),
   );
   server.handle(agentSummaryClaimRpc, (input) => claimAgentSummary(input));
+  server.handle(agentSummaryEventsSubscription, (_input, context) => {
+    let stopped = false;
+    const unsubscribe = subscribeSummaryEvents((event) => {
+      if (stopped || context.signal.aborted) return;
+      void context.push(event).catch(() => {
+        stopped = true;
+        unsubscribe();
+      });
+    });
+    const cleanup = () => {
+      stopped = true;
+      unsubscribe();
+    };
+    context.signal.addEventListener("abort", cleanup, { once: true });
+    return cleanup;
+  });
   server.handle(agentSummaryInfoRpc, async (_input, context) => ({
     model: getSummaryModel(),
     modelLabel: await getSummaryModelLabel(context.paseo),

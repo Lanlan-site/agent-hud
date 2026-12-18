@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const agentSummaryRpc = defineRpc({
@@ -31,6 +31,8 @@ export const agentSummaryClaimRpc = defineRpc({
     state: z.string().trim().max(64).default(""),
     active: z.boolean().default(false),
     justRested: z.boolean().default(false),
+    /** Agent lastActivityAt for this lifecycle transition; dedupes cross-client rested claims. */
+    activityAt: z.string().trim().max(64).default(""),
   }),
   output: z.object({
     summary: z.string(),
@@ -38,7 +40,7 @@ export const agentSummaryClaimRpc = defineRpc({
     needsGuidance: z.boolean(),
     /** Present only for the one client chosen to build a fresh digest and refresh this row. */
     leaseToken: z.string().nullable(),
-    /** Another client currently holds the refresh lease; poll again shortly to pick up the result. */
+    /** Another client holds the refresh lease; its result arrives over agent-summary.events. */
     refreshing: z.boolean(),
   }),
 });
@@ -58,4 +60,22 @@ export const agentSummaryInfoRpc = defineRpc({
       byProvider: z.record(z.string(), z.number().int().nonnegative()),
     }),
   }),
+});
+
+/** Host-pushed summary and settings changes; replaces client polling across connected clients. */
+export const agentSummaryEventsSubscription = defineSubscription({
+  name: "agent-summary.events",
+  input: z.object({}),
+  event: z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("summary"),
+      cacheKey: z.string().min(1).max(200),
+      summary: z.string(),
+      needsGuidance: z.boolean(),
+      updatedAt: z.string(),
+    }),
+    z.object({
+      type: z.literal("settings"),
+    }),
+  ]),
 });

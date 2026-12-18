@@ -130,8 +130,7 @@ export function SummarySettingsScreen({ theme }: PluginSurfaceProps) {
   const info = useQuery({
     queryKey: ["agent-hud", "summary-info"],
     queryFn: () => infoRpc({}),
-    staleTime: 10_000,
-    refetchInterval: 10_000,
+    staleTime: 0,
     retry: false,
   });
 

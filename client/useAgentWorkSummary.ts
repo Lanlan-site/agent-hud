@@ -1,6 +1,6 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   buildSummaryDigest,
   fetchAgentHistory,
@@ -8,6 +8,15 @@ import {
   type TimelineEntry,
 } from "./activity";
 import { agentSummaryClaimRpc, agentSummaryRpc } from "../shared/summary";
+import {
+  getSummaryUpdate,
+  getSummaryUpdateRevision,
+  subscribeSummaryUpdates,
+} from "./summaryEvents";
+import {
+  getSummaryModelChangeVersion,
+  subscribeSummaryModelChange,
+} from "./summaryModelEvents";
 
 function hashString(value: string): string {
   let hash = 5381;
@@ -17,7 +26,6 @@ function hashString(value: string): string {
   return (hash >>> 0).toString(36);
 }
 
-const MIN_RUNNING_REFRESH_MS = 15000;
 // Only sessions that are running, initializing, or saw activity this recently
 // may trigger a model call. Dormant/closed sessions stay on their cached
 // summary (or the local raw fallback) until activity resumes.
@@ -46,6 +54,19 @@ export function useAgentWorkSummary(
   const [fallback, setFallback] = useState(false);
   const [needsGuidance, setNeedsGuidance] = useState(false);
 
+  const cacheKey = `${agent.hostId}:${agent.id}`;
+  const getSummaryEvent = useCallback(() => getSummaryUpdate(cacheKey), [cacheKey]);
+  const summaryEvent = useSyncExternalStore(
+    subscribeSummaryUpdates,
+    getSummaryEvent,
+    getSummaryEvent,
+  );
+  const modelVersion = useSyncExternalStore(
+    subscribeSummaryModelChange,
+    getSummaryModelChangeVersion,
+    getSummaryModelChangeVersion,
+  );
+
   const latestRef = useRef({ agent, workspace, entries, rpc, claimRpc });
   latestRef.current = { agent, workspace, entries, rpc, claimRpc };
 
@@ -54,10 +75,10 @@ export function useAgentWorkSummary(
   const inFlightRef = useRef(false);
   const pendingRef = useRef(false);
   const pendingRestedRef = useRef(false);
-  const lastRequestAtRef = useRef(0);
-  const lastStateKeyRef = useRef<string | null>(null);
-  const lastRawStateRef = useRef<string | null>(null);
   const lastIdentityRef = useRef<string | null>(null);
+  const lastRawStateRef = useRef<string | null>(null);
+  const lastModelVersionRef = useRef<number | null>(null);
+  const lastAppliedEventRef = useRef<{ cacheKey: string; revision: number } | null>(null);
 
   const applyResult = useCallback(
     (rawSummary: string, needsGuidance: boolean) => {
@@ -74,80 +95,79 @@ export function useAgentWorkSummary(
     [],
   );
 
-  const runRequest = useCallback(async (force: boolean, justRested = false) => {
-    if (inFlightRef.current) {
-      pendingRef.current = true;
-      if (justRested) pendingRestedRef.current = true;
-      return;
-    }
-    const current = latestRef.current;
-    if (current.entries === null || current.entries === undefined) return;
-    const now = Date.now();
-    if (
-      !force &&
-      lastRequestAtRef.current !== 0 &&
-      now - lastRequestAtRef.current < MIN_RUNNING_REFRESH_MS
-    ) {
-      return;
-    }
-
-    const generation = generationRef.current;
-    const active = isSessionActive(current.agent, now);
-    const cacheKey = `${current.agent.hostId}:${current.agent.id}`;
-    const state = `${current.agent.status}:${current.agent.attentionReason ?? ""}`;
-    inFlightRef.current = true;
-    lastRequestAtRef.current = now;
-    try {
-      const claim = await current.claimRpc({
-        cacheKey,
-        state,
-        active,
-        justRested: justRested && active,
-      });
-      if (generation !== generationRef.current || !mountedRef.current) return;
-      const claimedSummary = claim.summary.trim();
-      if (claimedSummary.length > 0 || !claim.refreshing) {
-        applyResult(claim.summary, claim.needsGuidance === true);
+  const runRequest = useCallback(
+    async (justRested = false) => {
+      if (inFlightRef.current) {
+        pendingRef.current = true;
+        if (justRested) pendingRestedRef.current = true;
+        return;
       }
-      if (!claim.leaseToken) return;
+      const current = latestRef.current;
+      if (current.entries === undefined) return;
 
-      // This client won the short refresh lease; only one client builds the digest
-      // and requests a model call for this agent at a time.
-      const history = await fetchAgentHistory(current.agent.hostId, current.agent.id);
-      if (generation !== generationRef.current || !mountedRef.current) return;
-      const digest = buildSummaryDigest(
-        current.agent,
-        current.workspace,
-        history ?? current.entries,
-      );
-      const result = await current.rpc({
-        cacheKey,
-        fingerprint: `v3:${current.agent.status}:${
-          current.agent.attentionReason ?? ""
-        }:${hashString(digest)}`,
-        context: digest,
-        refresh: true,
-        state,
-        justRested: justRested && active,
-        leaseToken: claim.leaseToken,
-      });
-      if (generation !== generationRef.current || !mountedRef.current) return;
-      applyResult(result.summary, result.needsGuidance === true);
-    } catch {
-      if (generation === generationRef.current && mountedRef.current) setFallback(true);
-    } finally {
-      inFlightRef.current = false;
-      if (pendingRef.current) {
-        pendingRef.current = false;
-        const nextJustRested = pendingRestedRef.current;
-        pendingRestedRef.current = false;
-        if (mountedRef.current) {
-          lastRequestAtRef.current = 0;
-          void runRequest(true, nextJustRested);
+      const generation = generationRef.current;
+      const now = Date.now();
+      const active = isSessionActive(current.agent, now);
+      const currentCacheKey = `${current.agent.hostId}:${current.agent.id}`;
+      const state = `${current.agent.status}:${current.agent.attentionReason ?? ""}`;
+      const eventRevisionAtStart = getSummaryUpdateRevision(currentCacheKey);
+      inFlightRef.current = true;
+      try {
+        const claim = await current.claimRpc({
+          cacheKey: currentCacheKey,
+          state,
+          active,
+          justRested: justRested && active,
+          activityAt: current.agent.lastActivityAt,
+        });
+        if (generation !== generationRef.current || !mountedRef.current) return;
+        // If a newer host-pushed update arrived while this claim was in flight,
+        // keep that result instead of overwriting it with an older cached read.
+        if (getSummaryUpdateRevision(currentCacheKey) === eventRevisionAtStart) {
+          const claimedSummary = claim.summary.trim();
+          if (claimedSummary.length > 0 || !claim.refreshing) {
+            applyResult(claim.summary, claim.needsGuidance === true);
+          }
+        }
+        if (!claim.leaseToken) return;
+
+        // This client won the short refresh lease; only one client builds the digest
+        // and requests a model call for this agent at a time. Other clients receive
+        // the result over the host event subscription.
+        const history = await fetchAgentHistory(current.agent.hostId, current.agent.id);
+        if (generation !== generationRef.current || !mountedRef.current) return;
+        const digest = buildSummaryDigest(
+          current.agent,
+          current.workspace,
+          history ?? current.entries ?? null,
+        );
+        const result = await current.rpc({
+          cacheKey: currentCacheKey,
+          fingerprint: `v3:${current.agent.status}:${
+            current.agent.attentionReason ?? ""
+          }:${hashString(digest)}`,
+          context: digest,
+          refresh: true,
+          state,
+          justRested: justRested && active,
+          leaseToken: claim.leaseToken,
+        });
+        if (generation !== generationRef.current || !mountedRef.current) return;
+        applyResult(result.summary, result.needsGuidance === true);
+      } catch {
+        if (generation === generationRef.current && mountedRef.current) setFallback(true);
+      } finally {
+        inFlightRef.current = false;
+        if (pendingRef.current) {
+          pendingRef.current = false;
+          const nextJustRested = pendingRestedRef.current;
+          pendingRestedRef.current = false;
+          if (mountedRef.current) void runRequest(nextJustRested);
         }
       }
-    }
-  }, [applyResult]);
+    },
+    [applyResult],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -158,18 +178,21 @@ export function useAgentWorkSummary(
 
   const identityKey = `${agent.hostId}:${agent.id}`;
   const rawState = `${agent.status}:${agent.attentionReason ?? ""}`;
-  const activeNow = isSessionActive(agent, Date.now());
-  const stateKey = `${rawState}:${activeNow ? "active" : "resting"}`;
+  const entriesReady = entries !== undefined;
   useEffect(() => {
-    if (entries === null || entries === undefined) return;
+    if (!entriesReady) return;
     const identityChanged = lastIdentityRef.current !== identityKey;
-    const stateChanged = lastStateKeyRef.current !== stateKey;
+    const stateChanged =
+      !identityChanged && lastRawStateRef.current !== null && lastRawStateRef.current !== rawState;
+    const modelChanged =
+      !identityChanged &&
+      lastModelVersionRef.current !== null &&
+      lastModelVersionRef.current !== modelVersion;
     const previousRawState = lastRawStateRef.current;
     const previousStatus = previousRawState?.split(":")[0] ?? null;
     const justRested =
-      !identityChanged &&
-      previousRawState !== null &&
-      previousRawState !== rawState &&
+      stateChanged &&
+      previousStatus !== null &&
       (previousStatus === "running" || previousStatus === "initializing") &&
       agent.status !== "running" &&
       agent.status !== "initializing";
@@ -178,23 +201,29 @@ export function useAgentWorkSummary(
       setSummary(null);
       setNeedsGuidance(false);
       setFallback(false);
-      lastRequestAtRef.current = 0;
       pendingRestedRef.current = false;
     }
     lastIdentityRef.current = identityKey;
     lastRawStateRef.current = rawState;
-    lastStateKeyRef.current = stateKey;
-    void runRequest(identityChanged || stateChanged, justRested);
-  }, [identityKey, rawState, stateKey, entries, runRequest]);
+    lastModelVersionRef.current = modelVersion;
+    if (identityChanged || stateChanged || modelChanged) {
+      void runRequest(justRested);
+    }
+  }, [identityKey, rawState, entriesReady, modelVersion, agent.status, runRequest]);
 
-  const polling = activeNow;
   useEffect(() => {
-    if (!polling) return;
-    const timer = setInterval(() => {
-      void runRequest(false);
-    }, 15000);
-    return () => clearInterval(timer);
-  }, [polling, runRequest]);
+    if (!summaryEvent) return;
+    const previous = lastAppliedEventRef.current;
+    if (
+      previous &&
+      previous.cacheKey === cacheKey &&
+      previous.revision >= summaryEvent.revision
+    ) {
+      return;
+    }
+    lastAppliedEventRef.current = { cacheKey, revision: summaryEvent.revision };
+    applyResult(summaryEvent.summary, summaryEvent.needsGuidance);
+  }, [cacheKey, summaryEvent, applyResult]);
 
   return { summary, fallback, needsGuidance };
 }

@@ -4,8 +4,12 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { env } from "node:process";
 import { spawnProcess } from "@getpaseo/plugin/server";
-import type { RpcInput } from "@getpaseo/plugin";
-import type { agentSummaryClaimRpc, agentSummaryRpc } from "../shared/summary";
+import type { RpcInput, SubscriptionEvent } from "@getpaseo/plugin";
+import type {
+  agentSummaryClaimRpc,
+  agentSummaryEventsSubscription,
+  agentSummaryRpc,
+} from "../shared/summary";
 
 interface CacheEntry {
   summary: string;
@@ -18,6 +22,43 @@ interface CacheEntry {
 }
 
 type CacheStore = Record<string, CacheEntry>;
+
+type SummaryBroadcastEvent = SubscriptionEvent<typeof agentSummaryEventsSubscription>;
+const summaryEventSubscribers = new Set<(event: SummaryBroadcastEvent) => void>();
+
+export function subscribeSummaryEvents(
+  listener: (event: SummaryBroadcastEvent) => void,
+): () => void {
+  summaryEventSubscribers.add(listener);
+  return () => {
+    summaryEventSubscribers.delete(listener);
+  };
+}
+
+function broadcastSummaryEvent(event: SummaryBroadcastEvent): void {
+  for (const listener of [...summaryEventSubscribers]) {
+    try {
+      listener(event);
+    } catch {
+      // A disconnected subscriber must not block updates for everyone else.
+    }
+  }
+}
+
+function broadcastSummaryUpdate(
+  cacheKey: string,
+  summary: string,
+  needsGuidance: boolean,
+  updatedAt?: string,
+): void {
+  broadcastSummaryEvent({
+    type: "summary",
+    cacheKey,
+    summary: summary ?? "",
+    needsGuidance: needsGuidance === true,
+    updatedAt: updatedAt ?? new Date().toISOString(),
+  });
+}
 
 export const DEFAULT_SUMMARY_MODEL = "opencode/deepseek-v4.1-flash-fast";
 const ENV_SUMMARY_MODEL =
@@ -80,6 +121,7 @@ function isSupportedProvider(value: string): value is SummaryProvider {
 
 /** Apply host-scoped summary settings. Empty provider/model clears the override. */
 export function setSummarySettings(values: SummarySettingsValues): void {
+  const previousSelection = selectionKey();
   const provider = values.provider.trim();
   const model = values.model.trim();
   if (isSupportedProvider(provider) && model) {
@@ -95,6 +137,9 @@ export function setSummarySettings(values: SummarySettingsValues): void {
   }
   configuredMinRefreshSeconds = Math.max(0, Math.floor(values.minRefreshSeconds));
   configuredDailyCallLimit = Math.max(0, Math.floor(values.dailyCallLimit));
+  if (selectionKey() !== previousSelection) {
+    broadcastSummaryEvent({ type: "settings" });
+  }
 }
 
 interface UsageState {
@@ -909,12 +954,15 @@ async function callCandidate(
 }
 
 const CANDIDATE_COOLDOWN_MS = 2 * 60_000;
-const REFRESH_LEASE_TTL_MS = 20_000;
+// Safety expiry for a lease whose winner never called update. This is not a
+// refresh interval: it is only checked when a client makes a new claim.
+const REFRESH_LEASE_TTL_MS = 60_000;
 const RESTED_BYPASS_DEDUPE_MS = 10_000;
 const REFRESH_FAILURE_BACKOFF_MS = 2 * 60_000;
 const candidateCooldownUntil = new Map<string, number>();
 const lastAttemptByKey = new Map<string, number>();
 const lastPausedBypassByKey = new Map<string, number>();
+const lastPausedBypassMarkerByKey = new Map<string, string>();
 const failureBackoffUntilByKey = new Map<string, number>();
 
 interface RefreshLease {
@@ -997,10 +1045,11 @@ function isPausedStateChange(existing: CacheEntry | undefined, nextState: string
 }
 
 /**
- * Cheap shared-cache read and single-flight coordinator. All connected clients call this
- * before doing any transcript work; at most one receives a short lease to fetch history,
+ * Cheap shared-cache read and single-flight coordinator. Clients call this on meaningful
+ * lifecycle changes (not on a timer); at most one receives a short lease to fetch history,
  * build a digest, and call agent-summary.update. Everyone else gets the host cache and
- * polls again, so clients never duplicate model calls or race each other on transitions.
+ * receives the winner's result over agent-summary.events, so clients never duplicate model
+ * calls or race each other on transitions.
  */
 export async function claimAgentSummary(
   input: RpcInput<typeof agentSummaryClaimRpc>,
@@ -1028,8 +1077,13 @@ export async function claimAgentSummary(
       lastAttemptByKey.get(input.cacheKey) ??
       (selectionMatches && existing ? Date.parse(existing.updatedAt) || 0 : 0);
     const failureBackoff = (failureBackoffUntilByKey.get(input.cacheKey) ?? 0) > now;
+    const pausedMarker = input.activityAt
+      ? `${input.state}\u0000${input.activityAt}`
+      : "";
     const recentPausedBypass =
-      now - (lastPausedBypassByKey.get(input.cacheKey) ?? 0) < RESTED_BYPASS_DEDUPE_MS;
+      now - (lastPausedBypassByKey.get(input.cacheKey) ?? 0) < RESTED_BYPASS_DEDUPE_MS ||
+      (pausedMarker.length > 0 &&
+        lastPausedBypassMarkerByKey.get(input.cacheKey) === pausedMarker);
     const pausedTransition = isPausedStateChange(existing, input.state);
     const restedTransition = input.justRested && isPausedState(input.state);
     const pausedDue = (pausedTransition || restedTransition) && !recentPausedBypass;
@@ -1046,7 +1100,12 @@ export async function claimAgentSummary(
       createdAt: now,
       expiresAt: now + REFRESH_LEASE_TTL_MS,
     });
-    if (pausedDue) lastPausedBypassByKey.set(input.cacheKey, now);
+    if (pausedDue) {
+      lastPausedBypassByKey.set(input.cacheKey, now);
+      if (pausedMarker.length > 0) {
+        lastPausedBypassMarkerByKey.set(input.cacheKey, pausedMarker);
+      }
+    }
     return { ...base, leaseToken: token, refreshing: true };
   });
 }
@@ -1158,22 +1217,36 @@ export async function updateAgentSummary(
     );
     if (!fresh) {
       failureBackoffUntilByKey.set(input.cacheKey, Date.now() + REFRESH_FAILURE_BACKOFF_MS);
-      return {
+      const fallback = {
         summary: existing?.summary ?? "",
         needsGuidance: existing?.needsGuidance === true,
       };
+      broadcastSummaryUpdate(
+        input.cacheKey,
+        fallback.summary,
+        fallback.needsGuidance,
+        existing?.updatedAt,
+      );
+      return fallback;
     }
     failureBackoffUntilByKey.delete(input.cacheKey);
+    const updatedAt = new Date().toISOString();
     latest[input.cacheKey] = {
       summary: fresh.summary,
       fingerprint: input.fingerprint,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
       model: getSummaryModel(),
       selection: selectionKey(),
       needsGuidance: fresh.needsGuidance,
       ...(input.state ? { state: input.state } : {}),
     };
     await persistCache();
+    broadcastSummaryUpdate(
+      input.cacheKey,
+      fresh.summary,
+      fresh.needsGuidance,
+      updatedAt,
+    );
     return fresh;
   });
 

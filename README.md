@@ -54,8 +54,16 @@ shifts.
 ### Active-session updates
 
 Only agents that are **running**, **initializing**, or had activity within the
-last **10 minutes** request a model refresh. Idle and closed rows perform
+last **10 minutes** may request a model refresh. Idle and closed rows perform
 cached-only reads and do not spend model calls until activity resumes.
+
+Updates are event-driven with no client polling timer. A row loads its cached
+summary on mount and requests a refresh on meaningful lifecycle changes (for
+example start, state/permission change, or running → idle) or when the summary
+model changes. The host grants a short per-agent refresh lease so only one
+connected client fetches history and calls the model for that agent, then pushes
+the result to everyone. Other clients read the shared host cache and spend no
+model calls.
 
 ### Guidance signal
 
@@ -72,8 +80,8 @@ from Paseo's permission prompts.
   **Pinned → Needs guidance → Needs permission → Running → Error → Idle/closed**.
 - The dot is hidden while an agent is otherwise running or closed, but appears immediately for a pending `AskUserQuestion`/question tool call even while the turn is open.
 - A transition into a resting state (such as running → idle) can refresh once
-  outside the 300-second window so the flag reflects the latest turn. Routine
-  running refreshes remain throttled.
+  outside the 300-second window so the flag reflects the latest turn. Repeated
+  triggers within that window are deduped.
 
 ### Search
 
@@ -102,7 +110,7 @@ Configure these under **Settings → Plugins → Agent HUD → Display & summari
 
 | Guard | Default | Behavior |
 | --- | --- | --- |
-| Minimum seconds between refreshes per agent | **300** | An active agent that already has a summary is refreshed at most this often. `0` disables the throttle. |
+| Minimum seconds between refreshes per agent | **300** | An active agent that already has a summary is refreshed at most this often; repeated event triggers inside the window are deduped. `0` disables the throttle. |
 | Maximum model-call attempts per UTC day | **200** | Host-wide cap across all agents, providers, and fallback attempts. `0` disables the cap. |
 
 - Every model attempt counts against the cap, including failures.
@@ -267,7 +275,8 @@ Layout:
   summaries** settings screen
 - `client/AgentHudView.tsx` — sidebar rows, ordering, search UI, icons, and text
   scaling
-- `client/useAgentWorkSummary.ts` — summary/guidance request lifecycle from rows
+- `client/useAgentWorkSummary.ts` — event-driven summary/guidance request lifecycle from rows
+- `client/summaryEvents.ts` — host-pushed summary and settings event store
 - `client/search.ts` — query tokenization, metadata matching, progressive
   transcript search, and local cache
 - `client/activity.ts` — timeline fetching, activity descriptions, digests

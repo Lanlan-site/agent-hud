@@ -1,4 +1,5 @@
 import {
+  getPaseoClient,
   useAgent,
   useAgents,
   useHosts,
@@ -16,6 +17,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -47,6 +49,7 @@ import {
   getSummaryModelChangeVersion,
   subscribeSummaryModelChange,
 } from "./summaryModelEvents";
+import { useSummaryEvents } from "./summaryEvents";
 import {
   matchesSearchText,
   tokenizeQuery,
@@ -405,10 +408,73 @@ function AgentRowBody({
     queryKey: ["agent-hud", "activity", agent.hostId, agent.id, agent.status],
     queryFn: () => fetchAgentTimeline(agent.hostId, agent.id, 36),
     enabled: true,
-    staleTime: closed ? 60000 : 1000,
-    refetchInterval: polling ? 5000 : false,
+    staleTime: closed ? 60_000 : 30_000,
     retry: false,
   });
+  const activityRefetchRef = useRef(activity.refetch);
+  activityRefetchRef.current = activity.refetch;
+  useEffect(() => {
+    if (!polling) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const releaseRef: { current: (() => void) | null } = { current: null };
+    const scheduleRefetch = (delayMs: number) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!cancelled) void activityRefetchRef.current().catch(() => {});
+      }, delayMs);
+    };
+    try {
+      const handle = getPaseoClient(agent.hostId)
+        .agents.ref(agent.id)
+        .timeline.subscribe((event) => {
+          const streamEvent = event.event;
+          switch (streamEvent.type) {
+            case "timeline": {
+              const item = streamEvent.item;
+              // Assistant/reasoning chunks arrive continuously while streaming;
+              // wait for turn completion or another meaningful timeline item.
+              if (item.type === "assistant_message" || item.type === "reasoning") return;
+              scheduleRefetch(250);
+              return;
+            }
+            case "turn_started":
+            case "turn_completed":
+            case "turn_failed":
+            case "turn_canceled":
+            case "permission_requested":
+            case "permission_resolved":
+            case "subscription_restored":
+            case "replacement":
+            case "rewind":
+              scheduleRefetch(150);
+              return;
+            default:
+              return;
+          }
+        });
+      releaseRef.current = () => {
+        void handle.release().catch(() => {});
+      };
+      // Close the gap between the initial query and subscription establishment,
+      // then let live events drive further refreshes.
+      void handle.ready.then(
+        () => {
+          if (!cancelled) scheduleRefetch(0);
+        },
+        () => {},
+      );
+    } catch {
+      // Best effort; the initial timeline query still supplies the row data.
+    }
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      releaseRef.current?.();
+    };
+  }, [agent.hostId, agent.id, polling]);
   const workSummary = useAgentWorkSummary(agent, workspace, activity.data);
   const detailSummary = summarizeAgentActivity(agent, activity.data);
   const awaitingUserQuestion = hasPendingUserQuestion(activity.data);
@@ -732,6 +798,7 @@ export function AgentHudView({
   active,
   navigation,
 }: PluginSidebarViewProps) {
+  useSummaryEvents();
   const hosts = useHosts();
   const settings = useSettings(pinsSettings);
   const display = useSettings(displaySettings);
