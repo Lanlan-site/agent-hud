@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { env } from "node:process";
 import { spawnProcess } from "@getpaseo/plugin/server";
 import type { RpcInput } from "@getpaseo/plugin";
-import type { agentSummaryRpc } from "../shared/summary";
+import type { agentSummaryClaimRpc, agentSummaryRpc } from "../shared/summary";
 
 interface CacheEntry {
   summary: string;
@@ -909,8 +909,43 @@ async function callCandidate(
 }
 
 const CANDIDATE_COOLDOWN_MS = 2 * 60_000;
+const REFRESH_LEASE_TTL_MS = 20_000;
+const RESTED_BYPASS_DEDUPE_MS = 10_000;
+const REFRESH_FAILURE_BACKOFF_MS = 2 * 60_000;
 const candidateCooldownUntil = new Map<string, number>();
 const lastAttemptByKey = new Map<string, number>();
+const lastPausedBypassByKey = new Map<string, number>();
+const failureBackoffUntilByKey = new Map<string, number>();
+
+interface RefreshLease {
+  token: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+const refreshLeases = new Map<string, RefreshLease>();
+
+function activeRefreshLease(cacheKey: string): RefreshLease | null {
+  const lease = refreshLeases.get(cacheKey);
+  if (!lease) return null;
+  if (lease.expiresAt <= Date.now()) {
+    refreshLeases.delete(cacheKey);
+    return null;
+  }
+  return lease;
+}
+
+function summaryFromEntry(entry: CacheEntry | undefined): {
+  summary: string;
+  cached: boolean;
+  needsGuidance: boolean;
+} {
+  return {
+    summary: entry?.summary ?? "",
+    cached: true,
+    needsGuidance: entry?.needsGuidance === true,
+  };
+}
 
 async function callModel(
   context: string,
@@ -961,6 +996,61 @@ function isPausedStateChange(existing: CacheEntry | undefined, nextState: string
   return existing.state !== nextState;
 }
 
+/**
+ * Cheap shared-cache read and single-flight coordinator. All connected clients call this
+ * before doing any transcript work; at most one receives a short lease to fetch history,
+ * build a digest, and call agent-summary.update. Everyone else gets the host cache and
+ * polls again, so clients never duplicate model calls or race each other on transitions.
+ */
+export async function claimAgentSummary(
+  input: RpcInput<typeof agentSummaryClaimRpc>,
+): Promise<{
+  summary: string;
+  cached: boolean;
+  needsGuidance: boolean;
+  leaseToken: string | null;
+  refreshing: boolean;
+}> {
+  return serializeKey(input.cacheKey, async () => {
+    const store = await loadCache();
+    const existing = store[input.cacheKey];
+    const base = summaryFromEntry(existing);
+    if (activeRefreshLease(input.cacheKey)) {
+      return { ...base, leaseToken: null, refreshing: true };
+    }
+    if (!input.active) {
+      return { ...base, leaseToken: null, refreshing: false };
+    }
+
+    const now = Date.now();
+    const selectionMatches = Boolean(existing && entryMatchesSelection(existing));
+    const lastAttempt =
+      lastAttemptByKey.get(input.cacheKey) ??
+      (selectionMatches && existing ? Date.parse(existing.updatedAt) || 0 : 0);
+    const failureBackoff = (failureBackoffUntilByKey.get(input.cacheKey) ?? 0) > now;
+    const recentPausedBypass =
+      now - (lastPausedBypassByKey.get(input.cacheKey) ?? 0) < RESTED_BYPASS_DEDUPE_MS;
+    const pausedTransition = isPausedStateChange(existing, input.state);
+    const restedTransition = input.justRested && isPausedState(input.state);
+    const pausedDue = (pausedTransition || restedTransition) && !recentPausedBypass;
+    const throttleMs = configuredMinRefreshSeconds * 1000;
+    const throttleExpired = throttleMs <= 0 || now - lastAttempt >= throttleMs;
+    const needsFreshContext = !existing?.summary || !selectionMatches || throttleExpired;
+    if (failureBackoff || (!pausedDue && !needsFreshContext)) {
+      return { ...base, leaseToken: null, refreshing: false };
+    }
+
+    const token = randomUUID();
+    refreshLeases.set(input.cacheKey, {
+      token,
+      createdAt: now,
+      expiresAt: now + REFRESH_LEASE_TTL_MS,
+    });
+    if (pausedDue) lastPausedBypassByKey.set(input.cacheKey, now);
+    return { ...base, leaseToken: token, refreshing: true };
+  });
+}
+
 export async function updateAgentSummary(
   input: RpcInput<typeof agentSummaryRpc>,
   paseo?: SummaryPaseoContext,
@@ -968,6 +1058,7 @@ export async function updateAgentSummary(
   const store = await loadCache();
   const cached = store[input.cacheKey];
   if (
+    !input.leaseToken &&
     cached &&
     cached.fingerprint === input.fingerprint &&
     entryMatchesSelection(cached) &&
@@ -979,10 +1070,8 @@ export async function updateAgentSummary(
       needsGuidance: cached.needsGuidance === true,
     };
   }
-  // Cached-only read for dormant (idle/closed) sessions: show whatever summary
-  // is already on disk, never spend a model call regenerating it. Selection
-  // mismatch is fine here — an older summary is better than a `raw` fallback,
-  // and the row will regenerate with the current model once it is active again.
+  // Cached-only read for older clients / dormant sessions: show whatever summary
+  // is already on disk, never spend a model call regenerating it.
   if (!input.refresh) {
     if (cached?.summary) {
       return {
@@ -997,47 +1086,84 @@ export async function updateAgentSummary(
   const result = await serializeKey(input.cacheKey, async () => {
     const latest = await loadCache();
     const existing = latest[input.cacheKey];
+    let lease: RefreshLease | null = null;
+    if (input.leaseToken) {
+      const current = activeRefreshLease(input.cacheKey);
+      if (!current || current.token !== input.leaseToken) {
+        return {
+          summary: existing?.summary ?? "",
+          needsGuidance: existing?.needsGuidance === true,
+        };
+      }
+      lease = current;
+      refreshLeases.delete(input.cacheKey);
+    }
+
     if (
       existing &&
       existing.fingerprint === input.fingerprint &&
       entryMatchesSelection(existing) &&
       existing.summary
     ) {
+      if (lease) {
+        lastAttemptByKey.set(input.cacheKey, Date.now());
+        failureBackoffUntilByKey.delete(input.cacheKey);
+      }
       return {
         summary: existing.summary,
         needsGuidance: existing.needsGuidance === true,
       };
     }
+
+    const now = Date.now();
     const selectionMatches = Boolean(existing && entryMatchesSelection(existing));
-    const lastAttempt =
-      lastAttemptByKey.get(input.cacheKey) ??
-      (selectionMatches && existing ? Date.parse(existing.updatedAt) || 0 : 0);
-    const pausedStateChange = isPausedStateChange(existing, input.state);
-    const restedTransition = input.justRested && isPausedState(input.state);
-    if (
-      selectionMatches &&
-      existing?.summary &&
-      configuredMinRefreshSeconds > 0 &&
-      Date.now() - lastAttempt < configuredMinRefreshSeconds * 1000 &&
-      !pausedStateChange &&
-      !restedTransition
-    ) {
-      return {
-        summary: existing.summary,
-        needsGuidance: existing.needsGuidance === true,
-      };
+    if (lease) {
+      const attemptedAfterLease =
+        (lastAttemptByKey.get(input.cacheKey) ?? 0) > lease.createdAt;
+      if (attemptedAfterLease && existing?.summary && selectionMatches) {
+        return {
+          summary: existing.summary,
+          needsGuidance: existing.needsGuidance === true,
+        };
+      }
+      lastAttemptByKey.set(input.cacheKey, now);
+    } else {
+      const lastAttempt =
+        lastAttemptByKey.get(input.cacheKey) ??
+        (selectionMatches && existing ? Date.parse(existing.updatedAt) || 0 : 0);
+      const recentPausedBypass =
+        now - (lastPausedBypassByKey.get(input.cacheKey) ?? 0) < RESTED_BYPASS_DEDUPE_MS;
+      const pausedTransition = isPausedStateChange(existing, input.state);
+      const restedTransition = input.justRested && isPausedState(input.state);
+      const pausedBypass = (pausedTransition || restedTransition) && !recentPausedBypass;
+      if (
+        selectionMatches &&
+        existing?.summary &&
+        configuredMinRefreshSeconds > 0 &&
+        now - lastAttempt < configuredMinRefreshSeconds * 1000 &&
+        !pausedBypass
+      ) {
+        return {
+          summary: existing.summary,
+          needsGuidance: existing.needsGuidance === true,
+        };
+      }
+      if (pausedBypass) lastPausedBypassByKey.set(input.cacheKey, now);
+      lastAttemptByKey.set(input.cacheKey, now);
     }
-    lastAttemptByKey.set(input.cacheKey, Date.now());
+
     const candidates = await resolveSummaryCandidates(paseo);
     const fresh = await withSlot(() =>
       callModel(input.context, existing?.summary ?? null, candidates),
     );
     if (!fresh) {
+      failureBackoffUntilByKey.set(input.cacheKey, Date.now() + REFRESH_FAILURE_BACKOFF_MS);
       return {
         summary: existing?.summary ?? "",
         needsGuidance: existing?.needsGuidance === true,
       };
     }
+    failureBackoffUntilByKey.delete(input.cacheKey);
     latest[input.cacheKey] = {
       summary: fresh.summary,
       fingerprint: input.fingerprint,

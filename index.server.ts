@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { resolveModelIcon, resolveProjectIcon } from "./server/project";
 import {
+  claimAgentSummary,
   getSummaryModel,
   getSummaryModelLabel,
   getSummaryUsage,
@@ -11,7 +12,11 @@ import { clientLogRpc } from "./shared/diagnostics";
 import { modelIconRpc } from "./shared/model";
 import { projectIconRpc } from "./shared/project";
 import { summarySettings } from "./shared/settings";
-import { agentSummaryInfoRpc, agentSummaryRpc } from "./shared/summary";
+import {
+  agentSummaryClaimRpc,
+  agentSummaryInfoRpc,
+  agentSummaryRpc,
+} from "./shared/summary";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(summarySettings);
@@ -24,6 +29,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(agentSummaryRpc, (input, context) =>
     updateAgentSummary(input, context.paseo),
   );
+  server.handle(agentSummaryClaimRpc, (input) => claimAgentSummary(input));
   server.handle(agentSummaryInfoRpc, async (_input, context) => ({
     model: getSummaryModel(),
     modelLabel: await getSummaryModelLabel(context.paseo),

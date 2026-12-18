@@ -13,12 +13,33 @@ export const agentSummaryRpc = defineRpc({
     state: z.string().trim().max(64).default(""),
     /** True when the client just observed this agent transition from active to resting. */
     justRested: z.boolean().default(false),
+    /** Short-lived claim from agent-summary.claim allowing this client to refresh the row. */
+    leaseToken: z.string().min(1).max(120).optional(),
   }),
   output: z.object({
     summary: z.string(),
     cached: z.boolean(),
     /** Model's read on whether the agent is blocked waiting for human input. */
     needsGuidance: z.boolean(),
+  }),
+});
+
+export const agentSummaryClaimRpc = defineRpc({
+  name: "agent-summary.claim",
+  input: z.object({
+    cacheKey: z.string().min(1).max(200),
+    state: z.string().trim().max(64).default(""),
+    active: z.boolean().default(false),
+    justRested: z.boolean().default(false),
+  }),
+  output: z.object({
+    summary: z.string(),
+    cached: z.boolean(),
+    needsGuidance: z.boolean(),
+    /** Present only for the one client chosen to build a fresh digest and refresh this row. */
+    leaseToken: z.string().nullable(),
+    /** Another client currently holds the refresh lease; poll again shortly to pick up the result. */
+    refreshing: z.boolean(),
   }),
 });
 
