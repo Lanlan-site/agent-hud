@@ -1,0 +1,9 @@
+{
+  "id": "agent-hud",
+  "name": "Agent HUD",
+  "description": "An agent-first heads-up display for Paseo: live one-line summaries, guidance signals, and search across every connected host.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.19.1"
+  }
+}

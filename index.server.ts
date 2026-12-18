@@ -1,0 +1,34 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { resolveModelIcon, resolveProjectIcon } from "./server/project";
+import {
+  getSummaryModel,
+  getSummaryUsage,
+  setSummarySettings,
+  updateAgentSummary,
+} from "./server/summary";
+import { modelIconRpc } from "./shared/model";
+import { projectIconRpc } from "./shared/project";
+import { summarySettings } from "./shared/settings";
+import { agentSummaryInfoRpc, agentSummaryRpc } from "./shared/summary";
+
+export default function contribute(server: PluginServerContext) {
+  const settings = server.registerSettings(summarySettings);
+  const apply = (state: Awaited<ReturnType<typeof settings.read>>) => {
+    if (state.status === "ready") setSummarySettings(state.values);
+  };
+  void settings.read().then(apply).catch(() => {});
+  const stopSettings = settings.subscribe((state) => apply(state));
+
+  server.handle(agentSummaryRpc, (input, context) =>
+    updateAgentSummary(input, context.paseo),
+  );
+  server.handle(agentSummaryInfoRpc, async () => ({
+    model: getSummaryModel(),
+    usage: await getSummaryUsage(),
+  }));
+  server.handle(projectIconRpc, resolveProjectIcon);
+  server.handle(modelIconRpc, resolveModelIcon);
+  return () => {
+    stopSettings();
+  };
+}
