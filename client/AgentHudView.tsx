@@ -31,6 +31,7 @@ import {
 import {
   describeAgentStatus,
   fetchAgentTimeline,
+  hasPendingUserQuestion,
   sanitizeDisplayText,
   summarizeAgentActivity,
 } from "./activity";
@@ -410,9 +411,13 @@ function AgentRowBody({
   });
   const workSummary = useAgentWorkSummary(agent, workspace, activity.data);
   const detailSummary = summarizeAgentActivity(agent, activity.data);
+  const awaitingUserQuestion = hasPendingUserQuestion(activity.data);
   const summary = workSummary.summary ?? detailSummary;
   const showRawMarker = workSummary.summary === null && workSummary.fallback;
-  const showGuidance = workSummary.needsGuidance && !polling && !closed;
+  const showGuidance =
+    (workSummary.needsGuidance || awaitingUserQuestion) &&
+    !closed &&
+    (!polling || awaitingUserQuestion);
   const guidanceDot = showGuidance ? guidanceDotColor(theme) : null;
   const guidanceRing = active ? theme.colors.surface2 : theme.colors.surface0;
   const searchAccent = guidanceDotColor(theme);

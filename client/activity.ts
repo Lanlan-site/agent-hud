@@ -387,6 +387,27 @@ export function buildSummaryDigest(
   return text.length > 5200 ? `${text.slice(0, 5199).trimEnd()}…` : text;
 }
 
+/** True when the newest question-tool call in the tail is still waiting for an answer. */
+export function hasPendingUserQuestion(
+  entries: readonly TimelineEntry[] | null | undefined,
+): boolean {
+  if (!entries || entries.length === 0) return false;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const item = entries[index]?.item;
+    if (!item || item.type !== "tool_call") continue;
+    const normalized = (item.name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const isQuestionTool =
+      normalized === "ask" ||
+      normalized === "question" ||
+      normalized === "askuser" ||
+      normalized.endsWith("askuser") ||
+      normalized.endsWith("askuserquestion");
+    if (!isQuestionTool) continue;
+    return item.status === "running";
+  }
+  return false;
+}
+
 export function summarizeAgentActivity(
   agent: PluginAgentSnapshot,
   entries: readonly TimelineEntry[] | null | undefined,

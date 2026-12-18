@@ -70,7 +70,7 @@ from Paseo's permission prompts.
   visible on any favicon color or background in light and dark themes.
 - Flagged rows sort to the top of the unpinned list:
   **Pinned → Needs guidance → Needs permission → Running → Error → Idle/closed**.
-- The dot is hidden while the agent is running or closed.
+- The dot is hidden while an agent is otherwise running or closed, but appears immediately for a pending `AskUserQuestion`/question tool call even while the turn is open.
 - A transition into a resting state (such as running → idle) can refresh once
   outside the 300-second window so the flag reflects the latest turn. Routine
   running refreshes remain throttled.
