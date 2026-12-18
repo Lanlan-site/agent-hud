@@ -7,130 +7,118 @@
   </picture>
 </p>
 
-An **agent-first sidebar for Paseo**: a live, glanceable heads-up display for every
-top-level coding agent across all connected hosts — with stable one-line AI
-summaries, attention cues, pins, search, and cost guards.
+An agent-first sidebar for Paseo: every top-level agent across connected hosts in
+one list, with one-line AI summaries, attention cues, pins, search, and cost
+controls.
 
 Repository: https://github.com/Lanlan-site/agent-hud
 
 Plugin ID: `agent-hud` · Sidebar view: **Agents** · Settings screen: **Display & summaries**
 
-## Why it exists
+## Overview
 
-Paseo shows agents one workspace at a time. Agent HUD puts every agent in one
-compact list, whether it is running, idle, waiting on you, errored, or closed, and
-keeps each row readable with a stable summary of the overall workstream instead of a
-noisy progress log.
+Agent HUD adds an **Agents** sidebar view listing every top-level agent across all
+connected hosts, including closed agents. Each row shows:
 
-Each row gives you:
+- the project favicon and provider/model icon
+- a stable one-line summary of the agent's workstream
+- live status, branch/workspace, host, and relative last activity
+- an indigo dot on the favicon when the agent is waiting on a human decision
+- a star to pin the agent
 
-- **Project favicon + provider/model icon** on the left, aligned to the text edges
-- **A stable one-line summary** of what the workstream is about
-- **Live status and metadata** (running, permission, error, background work,
-  branch/workspace, host, relative last activity, `raw` when falling back locally)
-- **A muted indigo dot on the favicon corner** when the agent is blocked waiting
-  for a human decision or guidance
-- **A star** to pin important agents to the top
-- **Direct open** — tap a row to jump straight into that agent's chat
+Tap a row to open that agent's chat.
 
 ## Features
 
-### One-line workstream summaries
+### One-line summaries
 
 For each agent, Agent HUD reads its timeline history from the agent's host,
 condenses the session charter, later user requests, sampled assistant updates,
 workspace context, and recent micro-activity into a compact digest, and asks a
 small model for a stable one-line summary. The previous summary is included as a
-baseline so text stays consistent and only changes when the overall direction
+baseline so wording stays consistent and changes when the overall direction
 shifts.
 
-- Summaries do **not** require OpenCode. By default the plugin uses the providers
-  already enabled in Paseo — **Claude, Codex, OpenCode, and Pi** — preferring
-  small/fast models (Haiku, mini/Luna, MiniMax-M3, DeepSeek Flash) and falling
-  back to the next provider when one fails or is rate-limited.
-- If you have set a manual provider list in Paseo under **Settings → Host →
-  Workspaces → Metadata generation**, that order is followed.
-- You can override the provider/model per host under **Settings → Plugins →
+- Summaries use the providers enabled in Paseo — **Claude, Codex, OpenCode, and
+  Pi** — preferring small/fast models (Haiku, mini/Luna, MiniMax-M3, DeepSeek
+  Flash) and falling back to the next provider when one fails or is rate-limited.
+- A manual provider list in Paseo under **Settings → Host → Workspaces → Metadata
+  generation** is followed when set.
+- A specific provider/model can be selected per host under **Settings → Plugins →
   Agent HUD → Display & summaries**.
-- Cached summaries written under a different model selection are regenerated as
-  agents update; dormant rows keep showing the older cached text until they are
-  active again.
-- If no supported model is available, the row shows a local one-line digest of
-  the latest timeline item and appends a `raw` marker in the warning color. `raw`
-  means “this is the local fallback, not a model-written summary.”
+- Cached summaries from a previous model selection are regenerated as agents
+  become active. Dormant rows keep showing the cached text until then.
+- When no supported model is available, the row shows a local one-line digest of
+  the latest timeline item and appends a `raw` marker in the warning color.
 
-### Only active sessions refresh
+### Active-session updates
 
 Only agents that are **running**, **initializing**, or had activity within the
-last **10 minutes** may trigger a model refresh. Idle/closed rows make cheap
-cached-only reads and never spend model calls until activity resumes.
+last **10 minutes** request a model refresh. Idle and closed rows perform
+cached-only reads and do not spend model calls until activity resumes.
 
-### Needs guidance signal
+### Guidance signal
 
-The same summary call also classifies whether the agent is currently blocked on a
-human decision or guidance — for example, its latest turn asks you to choose
-between options, requests confirmation, or stops on an unresolved question. This
-is broader than Paseo's formal permission/question prompts.
+The summary call also classifies whether the agent is currently blocked on a
+human decision or guidance, such as asking you to choose between options,
+requesting confirmation, or stopping on an unresolved question. This is separate
+from Paseo's permission prompts.
 
 - Idle rows flagged this way show a small **muted indigo dot** at the top-right of
   the favicon.
-- The dot sits inside a ring filled with the exact row background color, so it
-  stays legible on any favicon color or background in both light and dark themes.
+- The dot sits inside a ring filled with the row background color, so it remains
+  visible on any favicon color or background in light and dark themes.
 - Flagged rows sort to the top of the unpinned list:
   **Pinned → Needs guidance → Needs permission → Running → Error → Idle/closed**.
-- The dot hides while the agent is running or closed, and is hidden on closed
-  rows. The flag comes from the cached summary for dormant rows.
-- A transition into a resting state (such as running → idle) is allowed to refresh
-  once outside the 300-second window so the guidance flag reflects the latest
-  turn; routine running refreshes stay throttled.
+- The dot is hidden while the agent is running or closed.
+- A transition into a resting state (such as running → idle) can refresh once
+  outside the 300-second window so the flag reflects the latest turn. Routine
+  running refreshes remain throttled.
 
-### Search that goes beyond titles
+### Search
 
-A search field pinned to the top of the sidebar:
+A search field is pinned to the top of the sidebar:
 
 - **Instant filtering** across summaries, agent titles, projects, branches,
   hosts, providers/models, status labels, and `raw` fallback text.
-- **Conversation search** after two characters: searches user/assistant messages
-  and tool-call targets across all agents on connected hosts.
+- **Conversation search** after two characters across user/assistant messages and
+  tool-call targets on all connected hosts.
 - Supports **quoted phrases**, e.g. `"login error"`.
 - Matching text is **highlighted** in summaries, meta lines, and matching
   snippets.
 - Matching rows show a compact **snippet** under the meta line with the role
-  (`You:`, `Agent:`, `Tool:`, `Error:`) and highlighted query terms.
-- Results arrive **progressively** while scanning (180ms debounce, up to 4 agents
-  at a time, ~20-second local cache). Each transcript search scans up to 200
-  recent timeline entries per agent.
-- Search is **local and makes zero model calls**. Filtered rows stay mounted so
-  their summaries, pins, and guidance state are preserved when the query clears.
-- Results retain the sidebar's existing priority order rather than a separate
-  relevance ranking.
+  (`You:`, `Agent:`, `Tool:`, `Error:`).
+- Results arrive progressively (180ms debounce, up to 4 agents at a time, ~20s
+  local cache). Each transcript search scans up to 200 recent timeline entries
+  per agent.
+- Search is local and does not call a model. Filtered rows stay mounted so their
+  summaries, pins, and guidance state are preserved when the query clears.
+- Results keep the sidebar's priority order.
 
 ### Cost controls
 
-Set these under **Settings → Plugins → Agent HUD → Display & summaries**:
+Configure these under **Settings → Plugins → Agent HUD → Display & summaries**:
 
 | Guard | Default | Behavior |
 | --- | --- | --- |
 | Minimum seconds between refreshes per agent | **300** | An active agent that already has a summary is refreshed at most this often. `0` disables the throttle. |
 | Maximum model-call attempts per UTC day | **200** | Host-wide cap across all agents, providers, and fallback attempts. `0` disables the cap. |
 
-- Every actual model attempt counts against the cap, including failures, so a
-  fallback chain cannot loop uncapped.
+- Every model attempt counts against the cap, including failures.
 - Failed candidates cool down for 2 minutes before being retried.
 - When the throttle, cap, or a failed refresh skips generation, existing cached
   summaries are preserved; rows without one show the local `raw` fallback.
 - The **Usage** section shows the current UTC day's calls, limit, failures, and
   per-provider counts. The ledger is stored at `~/.paseo/agent-hud-usage.json`
-  and rolls over automatically each UTC day.
-- The cap counts **attempts**, not dollars; model prices differ. Pick a cheaper
-  model or lower the daily cap if you want to reduce spend.
+  and rolls over each UTC day.
+- The cap counts attempts, not dollars. Model prices differ, so choose a cheaper
+  model or lower the daily cap to reduce spend.
 
-### Display and typography
+### Text size
 
 Set **Sidebar text size** to **Small**, **Medium** (default), or **Large** under
-**Settings → Plugins → Agent HUD → Display & summaries**. The setting is stored per
-device. Typography, line heights, icons, and the guidance dot scale together while
-retaining alignment:
+**Settings → Plugins → Agent HUD → Display & summaries**. The setting is stored
+per device. Typography, line heights, icons, and the guidance dot scale together:
 
 | Size | Summary font / line | Meta font / line | Favicon / model icon |
 | --- | --- | --- | --- |
@@ -138,56 +126,54 @@ retaining alignment:
 | Medium | 12 / 16 | 10 / 14 | 16 / 12 |
 | Large | 14 / 19 | 11 / 16 | 18 / 14 |
 
-The favicon is optically offset to align with the visible top of the summary text,
-and the model icon bottom stays aligned with the second text line (the meta line,
-or the second summary line when the summary wraps).
+The favicon has a small optical top offset to align with the visible top of the
+summary text, and the model icon bottom aligns with the second text line (the
+meta line, or the second summary line when the summary wraps).
 
 ### Pins and ordering
 
-- Stats live in each row and the header shows the open/closed counts and the
-  active summary model.
-- Star any row to pin it. Pins are stored per device, survive app launches, and
-  sort to the top.
+- The header shows open/closed counts, online hosts, and the active summary
+  model.
+- Star a row to pin it. Pins are stored per device, persist across app launches,
+  and sort to the top.
 - Unpinned agents sort by guidance, permission, running state, error state, then
-  debounced relative-activity buckets, so the list stays stable while agents run.
+  debounced relative-activity buckets.
 
 ### Project favicons
 
-Project icons come from Paseo configuration, with no hardcoded project mapping:
-
-- On **Paseo 0.21+**, the plugin renders Paseo's native `ProjectIcon`, which uses
-  the custom image/URL set on the project or discovers a favicon from common repo
-  files (`favicon.svg`, `favicon.png`, `icon.png`, `apple-touch-icon.png`,
-  `logo.png` under the project root, `public/`, `static/`, `assets/`, `images/`,
-  or `img/`). All agents in the same project share it.
-- On older Paseo versions, the plugin falls back to scanning local repository icon
-  files, fetching a domain favicon when the project display name is a domain, or
-  showing a colored initial badge.
-- To choose a project icon explicitly, open **Settings → Projects**, pick the
-  project, open **Edit project**, and choose a file, paste an image URL, or select
-  **Use automatic**.
+- On **Paseo 0.21+**, rows use Paseo's native `ProjectIcon`, which uses the
+  project's configured image or URL, or discovers a favicon from common files in
+  the repository (`favicon.svg`, `favicon.png`, `icon.png`,
+  `apple-touch-icon.png`, `logo.png` under the project root, `public/`,
+  `static/`, `assets/`, `images/`, or `img/`). All agents in the same project
+  share the icon.
+- On older Paseo versions, the plugin scans local repository icon files, fetches
+  a domain favicon when the project name is a domain, or shows a colored initial
+  badge.
+- To choose an icon explicitly, open **Settings → Projects**, pick the project,
+  open **Edit project**, and choose a file, paste an image URL, or select **Use
+  automatic**.
 
 ### Provider and model icons
 
-Each agent's provider/model is shown beneath the favicon. When the underlying
-model family differs from the hosting provider (for example Claude or DeepSeek
-through OpenCode), both logos are shown. Claude models use Claude orange, and the
-active icon is colored by status.
+Each agent's provider/model app icon appears beneath the favicon. When the
+underlying model family differs from the hosting provider (such as Claude or
+DeepSeek through OpenCode), both icons are shown. Claude models use Claude
+orange, and the active icon is colored by status.
 
 ## Requirements
 
-- **Paseo daemon and app 0.19.1 or newer**. Paseo 0.21.0+ gives native project
-  icons; older versions use the smaller fallback lookup.
-- At least one supported summarization provider CLI available and enabled in
-  Paseo for AI summaries: **Claude, Codex, OpenCode, or Pi**. Without one — or if
-  all fail — rows still work using the local `raw` fallback.
-- Optional legacy environment overrides when no model setting is saved:
-  - `AGENT_HUD_MODEL` (or legacy `WORKTREE_OVERVIEW_MODEL`) selects an OpenCode
-    model.
-  - `AGENT_HUD_OPENCODE` (or legacy `WORKTREE_OVERVIEW_OPENCODE`) points at a
-    specific OpenCode executable.
-- The plugin is trusted, unsandboxed code. Paseo plugins run with the daemon's
-  permissions, so review any plugin before installing it.
+- **Paseo daemon and app 0.19.1 or newer**. Paseo 0.21.0+ provides native project
+  icons; older versions use the fallback lookup.
+- At least one supported provider CLI available and enabled in Paseo for AI
+  summaries: **Claude, Codex, OpenCode, or Pi**. If no provider is available,
+  rows use the local `raw` fallback.
+- Optional environment overrides when no model setting is saved:
+  - `AGENT_HUD_MODEL` selects an OpenCode model.
+  - `AGENT_HUD_OPENCODE` points at a specific OpenCode executable.
+- Paseo plugins are trusted, unsandboxed code: server code can access files,
+  processes, credentials, and network services on the daemon machine, and client
+  code runs inside the Paseo app. Review any plugin before installing it.
 
 ## Install
 
@@ -201,14 +187,14 @@ Then in Paseo:
 
 1. Turn on **Enable plugins** under **Settings → Plugins**.
 2. Open **Settings → Sidebar → Sidebar view** and select **Agents**.
-3. Optionally open **Settings → Plugins → Agent HUD → Display & summaries** to pick a
-   summary model, adjust cost guards, or change text size.
+3. Optionally open **Settings → Plugins → Agent HUD → Display & summaries** to
+   choose a summary model, adjust cost guards, or change text size.
 
 ### From a local checkout
 
 Paseo reads plugin TypeScript source directly; there is no build step.
 
-1. Extract or clone this folder somewhere permanent, for example
+1. Extract or clone this repository somewhere permanent, for example
    `~/paseo-plugins/agent-hud`. Paseo reads it in place; do not move it after
    installing.
 2. Turn on **Enable plugins** under **Settings → Plugins**.
@@ -222,12 +208,12 @@ Paseo reads plugin TypeScript source directly; there is no build step.
    choose **Install plugin**.
 4. Select **Agents** under **Settings → Sidebar → Sidebar view**.
 
-After editing the source, run `paseo plugin reload agent-hud` (or reload from
-Paseo's plugin settings). Restarting the daemon is not normally required.
+After editing the source, run `paseo plugin reload agent-hud` or reload from
+Paseo's plugin settings.
 
 ## Settings reference
 
-All settings are per plugin installation and managed by Paseo.
+All settings are managed by Paseo.
 
 **Display & summaries → Display**
 - **Sidebar text size** — Small / Medium / Large, stored per device.
@@ -236,10 +222,10 @@ All settings are per plugin installation and managed by Paseo.
 - **Summary model** — Automatic (default) or any enabled provider/model Paseo
   reports for Claude, Codex, OpenCode, or Pi.
 - **Minimum seconds between updates per agent** — default `300`, `0` disables.
-- **Maximum model calls per UTC day** — default `200`, `0` disables. Host-wide.
+- **Maximum model calls per UTC day** — default `200`, `0` disables, host-wide.
 
 **Display & summaries → Usage**
-- Today's UTC date, calls / limit, failures, and per-provider call counts.
+- Current UTC date, calls / limit, failures, and per-provider call counts.
 
 **Sidebar rows**
 - Star button toggles a per-device pin.
@@ -247,22 +233,21 @@ All settings are per plugin installation and managed by Paseo.
 ## Data, privacy, and local files
 
 - No accounts, API keys, or tokens are stored by Agent HUD. Provider CLIs use
-  their own existing logins on the daemon machine.
+  their existing logins on the daemon machine.
 - Summary generation sends a compact digest of the agent's session (workspace,
   branch/project, agent title/provider, user requests, sampled assistant updates,
-  and recent activity) to the selected model provider. Nothing is sent anywhere
-  else by the plugin.
-- Search runs entirely locally through Paseo host connections and never calls a
-  model.
+  and recent activity) to the selected model provider. The plugin sends nothing
+  else.
+- Search runs locally through Paseo host connections and does not call a model.
 - Local JSON files under the Paseo home (`~/.paseo` by default):
   - `agent-hud-summaries.json` — cached one-line summaries, fingerprints,
     guidance flags, and model selection.
   - `agent-hud-usage.json` — daily UTC call ledger.
   - `agent-hud-projects.json` — fallback project icon cache for older Paseo
-    versions that lack `ProjectIcon`.
+    versions without `ProjectIcon`.
 - Pins and text-size settings are stored by Paseo's plugin settings system.
-  Summary model and cost-limit settings are stored in Paseo's plugin-settings
-  directory under `agent-hud/`.
+  Summary model and cost-limit settings are stored under
+  `~/.paseo/plugin-settings/agent-hud/`.
 
 ## Development
 
@@ -288,9 +273,10 @@ Layout:
   ledger, and summary cache
 - `server/project.ts` — project and model icon resolution
 - `shared/` — settings schemas and RPC contracts
+- `assets/` — icon and wordmark images
 
-The plugin requires Paseo's plugin host to run; `typecheck` is the local validation
-step. There is no separate build output.
+`npm run typecheck` is the local validation step; Paseo loads the TypeScript
+source directly.
 
 ## License
 
