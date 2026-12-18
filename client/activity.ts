@@ -8,9 +8,18 @@ export type TimelineEntry = TimelinePage["entries"][number];
 type TimelineItem = TimelineEntry["item"];
 type ToolCallItem = Extract<TimelineItem, { type: "tool_call" }>;
 
+/** Strip terminal escape sequences and control bytes that native text renderers reject or
+ *  draw as garbage when they leak out of tool output. */
+export function sanitizeDisplayText(value: string): string {
+  return value
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b[@-_]/g, "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ");
+}
+
 function snippet(value: string | null | undefined, max = 90): string {
   if (!value) return "";
-  const plain = value.replace(/\*\*|__|`/g, "");
+  const plain = sanitizeDisplayText(value).replace(/\*\*|__|`/g, "");
   const collapsed = plain.replace(/\s+/g, " ").trim();
   if (collapsed.length <= max) return collapsed;
   return `${collapsed.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
@@ -18,7 +27,7 @@ function snippet(value: string | null | undefined, max = 90): string {
 
 function windowSnippet(value: string | null | undefined, head: number, tail: number): string {
   if (!value) return "";
-  const plain = value.replace(/\*\*|__|`/g, "");
+  const plain = sanitizeDisplayText(value).replace(/\*\*|__|`/g, "");
   const collapsed = plain.replace(/\s+/g, " ").trim();
   if (collapsed.length <= head + tail + 1) return collapsed;
   return `${collapsed.slice(0, head)}…${collapsed.slice(-tail)}`;

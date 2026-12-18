@@ -24,6 +24,7 @@ import {
 import {
   describeAgentStatus,
   fetchAgentTimeline,
+  sanitizeDisplayText,
   summarizeAgentActivity,
 } from "./activity";
 import { useAgentWorkSummary } from "./useAgentWorkSummary";
@@ -124,9 +125,10 @@ const EMPTY_SEARCH_TOKENS: readonly string[] = [];
 const MAX_HIGHLIGHT_RANGES = 32;
 
 function highlightText(
-  text: string,
+  rawText: string,
   tokens: readonly string[],
 ): Array<{ text: string; match: boolean }> {
+  const text = sanitizeDisplayText(rawText);
   if (!text || tokens.length === 0) return [{ text, match: false }];
   const lower = text.toLowerCase();
   const ranges: Array<[number, number]> = [];

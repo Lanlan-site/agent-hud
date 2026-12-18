@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRef } from "@getpaseo/plugin/client";
 import {
   forEachAgentHistoryPage,
+  sanitizeDisplayText,
   type TimelineEntry,
 } from "./activity";
 
@@ -184,7 +185,7 @@ function countHits(lower: string, tokens: readonly string[]): number {
 }
 
 function makeSnippet(text: string, tokens: readonly string[]): string {
-  const collapsed = text
+  const collapsed = sanitizeDisplayText(text)
     .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
