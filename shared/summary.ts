@@ -27,6 +27,7 @@ export const agentSummaryInfoRpc = defineRpc({
   input: z.object({}),
   output: z.object({
     model: z.string(),
+    modelLabel: z.string().default(""),
     usage: z.object({
       day: z.string(),
       calls: z.number().int().nonnegative(),

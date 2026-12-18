@@ -239,6 +239,23 @@ export function getSummaryModel(): string {
   return "auto";
 }
 
+/** Human-readable label for the active summary model, when the provider snapshot has one. */
+export async function getSummaryModelLabel(paseo: SummaryPaseoContext | undefined): Promise<string> {
+  const model = getSummaryModel();
+  if (model === "auto") return "auto";
+  if (configuredProvider && configuredModel) {
+    try {
+      const snapshot = await paseo?.providers?.snapshot?.({ cwd: tmpdir() });
+      const entry = snapshot?.entries?.find((item) => item.provider === configuredProvider);
+      const match = entry?.models?.find((item) => item.id === configuredModel);
+      if (match?.label?.trim()) return match.label.trim();
+    } catch {
+      // Fall back to the model id below.
+    }
+  }
+  return model.split("/").slice(-1)[0] ?? model;
+}
+
 function selectionKey(): string {
   if (configuredProvider && configuredModel) {
     return `configured:${configuredProvider}\u0000${configuredModel}`;

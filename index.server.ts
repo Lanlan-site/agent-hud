@@ -2,6 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { resolveModelIcon, resolveProjectIcon } from "./server/project";
 import {
   getSummaryModel,
+  getSummaryModelLabel,
   getSummaryUsage,
   setSummarySettings,
   updateAgentSummary,
@@ -23,8 +24,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(agentSummaryRpc, (input, context) =>
     updateAgentSummary(input, context.paseo),
   );
-  server.handle(agentSummaryInfoRpc, async () => ({
+  server.handle(agentSummaryInfoRpc, async (_input, context) => ({
     model: getSummaryModel(),
+    modelLabel: await getSummaryModelLabel(context.paseo),
     usage: await getSummaryUsage(),
   }));
   server.handle(projectIconRpc, resolveProjectIcon);
