@@ -12,7 +12,14 @@ import * as PluginUi from "@getpaseo/plugin/client/ui";
 import { Icon, ProviderIcon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   Image,
   Pressable,
@@ -32,9 +39,13 @@ import { useModelIcon } from "./useModelIcon";
 import { useProjectIdentity } from "./useProjectIdentity";
 import { resolveModelFamily } from "../shared/model";
 import { pinsSettings } from "../shared/pins";
-import { displaySettings, summarySettings, type DisplayTextSize } from "../shared/settings";
+import { displaySettings, type DisplayTextSize } from "../shared/settings";
 import { clientLogRpc } from "../shared/diagnostics";
 import { agentSummaryInfoRpc } from "../shared/summary";
+import {
+  getSummaryModelChangeVersion,
+  subscribeSummaryModelChange,
+} from "./summaryModelEvents";
 import {
   matchesSearchText,
   tokenizeQuery,
@@ -719,11 +730,6 @@ export function AgentHudView({
   const hosts = useHosts();
   const settings = useSettings(pinsSettings);
   const display = useSettings(displaySettings);
-  const summary = useSettings(summarySettings);
-  const configuredSummarySelection =
-    summary.status === "ready" && summary.values.provider && summary.values.model
-      ? `${summary.values.provider}\u0000${summary.values.model}`
-      : "";
   const textSize: DisplayTextSize =
     display.status === "ready" ? display.values.textSize : "medium";
   const metrics = SIDEBAR_METRICS[textSize];
@@ -752,19 +758,21 @@ export function AgentHudView({
     },
     [logRpc],
   );
+  const summaryModelVersion = useSyncExternalStore(
+    subscribeSummaryModelChange,
+    getSummaryModelChangeVersion,
+    getSummaryModelChangeVersion,
+  );
   const summaryInfo = useQuery({
-    queryKey: ["agent-hud", "model", configuredSummarySelection],
+    queryKey: ["agent-hud", "model", summaryModelVersion],
     queryFn: () => infoRpc({}),
-    staleTime: 10_000,
+    staleTime: 0,
     retry: false,
   });
-  const configuredSummaryModel =
-    summary.status === "ready" && summary.values.model ? summary.values.model : null;
-  const summaryModelLabel = configuredSummaryModel
-    ? summaryInfo.data?.modelLabel ||
-      configuredSummaryModel.split("/").slice(-1)[0] ||
-      configuredSummaryModel
-    : summaryInfo.data?.modelLabel || summaryInfo.data?.model?.split("/").slice(-1)[0] || "";
+  const summaryModelLabel =
+    summaryInfo.data?.modelLabel ||
+    summaryInfo.data?.model?.split("/").slice(-1)[0] ||
+    "";
 
   const [now, setNow] = useState(() => Date.now());
   const [query, setQuery] = useState("");

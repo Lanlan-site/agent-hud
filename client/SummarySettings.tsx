@@ -25,6 +25,7 @@ import {
   type DisplayTextSize,
 } from "../shared/settings";
 import { agentSummaryInfoRpc } from "../shared/summary";
+import { notifySummaryModelChanged } from "./summaryModelEvents";
 
 const SUPPORTED_PROVIDERS = new Set(["claude", "codex", "opencode", "pi"]);
 const SEP = "\u0000";
@@ -240,23 +241,24 @@ export function SummarySettingsScreen({ theme }: PluginSurfaceProps) {
   const select = useCallback(
     (next: string) => {
       if (settings.status !== "ready") return;
+      const commit = (values: typeof settings.values) => {
+        void settings
+          .save(values, settings.revision)
+          .then((saved) => {
+            if (saved) notifySummaryModelChanged();
+          });
+      };
       if (!next) {
-        void settings.save(
-          { ...settings.values, provider: "", model: "" },
-          settings.revision,
-        );
+        commit({ ...settings.values, provider: "", model: "" });
         return;
       }
       const index = next.indexOf(SEP);
       if (index <= 0) return;
-      void settings.save(
-        {
-          ...settings.values,
-          provider: next.slice(0, index),
-          model: next.slice(index + SEP.length),
-        },
-        settings.revision,
-      );
+      commit({
+        ...settings.values,
+        provider: next.slice(0, index),
+        model: next.slice(index + SEP.length),
+      });
     },
     [settings],
   );
