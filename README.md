@@ -1,5 +1,7 @@
 # Agent HUD
 
+<img src="assets/icon.png" alt="Agent HUD icon" width="104" align="right" />
+
 An **agent-first sidebar for Paseo**: a live, glanceable heads-up display for every
 top-level coding agent across all connected hosts — with stable one-line AI
 summaries, attention cues, pins, search, and cost guards.
