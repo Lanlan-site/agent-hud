@@ -251,6 +251,21 @@ export interface TranscriptSearchState {
   matches: Record<string, TranscriptMatch>;
 }
 
+/**
+ * Build the match update in its own call so the deferred React updater closes over this
+ * invocation's `key` parameter instead of the worker loop's block-scoped `ref`. Hermes can
+ * otherwise share that loop binding and read `undefined` when React runs the updater later.
+ */
+function matchUpdate(
+  key: string,
+  match: TranscriptMatch,
+): (previous: TranscriptSearchState) => TranscriptSearchState {
+  return (previous) => ({
+    searching: previous.searching,
+    matches: { ...previous.matches, [key]: match },
+  });
+}
+
 export function useTranscriptSearch(
   agents: readonly AgentRef[],
   rawQuery: string,
@@ -306,10 +321,7 @@ export function useTranscriptSearch(
               try {
                 const match = await searchAgentTranscript(ref, searchTokens);
                 if (cancelled || !match) continue;
-                setState((prev) => ({
-                  searching: prev.searching,
-                  matches: { ...prev.matches, [ref.key]: match },
-                }));
+                setState(matchUpdate(ref.key, match));
               } catch (error) {
                 onErrorRef.current?.("Transcript search failed for one agent", errorDetail(error));
               }
