@@ -1,6 +1,11 @@
 # Agent HUD
 
-<img src="assets/icon.png" alt="Agent HUD icon" width="104" align="right" />
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.png" />
+    <img src="assets/wordmark-light.png" alt="Agent HUD" width="460" />
+  </picture>
+</p>
 
 An **agent-first sidebar for Paseo**: a live, glanceable heads-up display for every
 top-level coding agent across all connected hosts — with stable one-line AI
