@@ -90,7 +90,8 @@ A search field is pinned to the top of the sidebar:
   (`You:`, `Agent:`, `Tool:`, `Error:`).
 - Results arrive progressively (180ms debounce, up to 4 agents at a time, ~20s
   local cache). Each transcript search scans up to 200 recent timeline entries
-  per agent.
+  per agent, streaming pages and keeping only a small working set in memory so
+  long searches stay light on mobile.
 - Search is local and does not call a model. Filtered rows stay mounted so their
   summaries, pins, and guidance state are preserved when the query clears.
 - Results keep the sidebar's priority order.
@@ -245,6 +246,9 @@ All settings are managed by Paseo.
   - `agent-hud-usage.json` — daily UTC call ledger.
   - `agent-hud-projects.json` — fallback project icon cache for older Paseo
     versions without `ProjectIcon`.
+- Client-side search and sidebar render failures are written to the host's
+  plugin log (without transcript text or search queries) so mobile issues can be
+  diagnosed from `paseo plugin logs agent-hud`.
 - Pins and text-size settings are stored by Paseo's plugin settings system.
   Summary model and cost-limit settings are stored under
   `~/.paseo/plugin-settings/agent-hud/`.
@@ -269,6 +273,8 @@ Layout:
 - `client/activity.ts` — timeline fetching, activity descriptions, digests
 - `client/SummarySettings.tsx` — settings screen (display, model, cost guards,
   usage)
+- `client/AgentHudErrorBoundary.tsx` — local recovery and error reporting for
+  the sidebar view
 - `server/summary.ts` — provider routing, model adapters, cost guards, usage
   ledger, and summary cache
 - `server/project.ts` — project and model icon resolution

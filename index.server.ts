@@ -6,6 +6,7 @@ import {
   setSummarySettings,
   updateAgentSummary,
 } from "./server/summary";
+import { clientLogRpc } from "./shared/diagnostics";
 import { modelIconRpc } from "./shared/model";
 import { projectIconRpc } from "./shared/project";
 import { summarySettings } from "./shared/settings";
@@ -28,6 +29,14 @@ export default function contribute(server: PluginServerContext) {
   }));
   server.handle(projectIconRpc, resolveProjectIcon);
   server.handle(modelIconRpc, resolveModelIcon);
+  server.handle(clientLogRpc, (input) => {
+    const line = input.detail
+      ? `[agent-hud][client] ${input.message} — ${input.detail}`
+      : `[agent-hud][client] ${input.message}`;
+    if (input.level === "warn") console.warn(line);
+    else console.error(line);
+    return { ok: true };
+  });
   return () => {
     stopSettings();
   };

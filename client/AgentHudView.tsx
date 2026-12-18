@@ -9,7 +9,7 @@ import {
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import * as PluginUi from "@getpaseo/plugin/client/ui";
-import { Icon, ProviderIcon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Icon, ProviderIcon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -17,7 +17,6 @@ import {
   Image,
   Pressable,
   Text,
-  TextInput,
   View,
   type StyleProp,
   type TextStyle,
@@ -33,6 +32,7 @@ import { useProjectIdentity } from "./useProjectIdentity";
 import { resolveModelFamily } from "../shared/model";
 import { pinsSettings } from "../shared/pins";
 import { displaySettings, type DisplayTextSize } from "../shared/settings";
+import { clientLogRpc } from "../shared/diagnostics";
 import { agentSummaryInfoRpc } from "../shared/summary";
 import {
   matchesSearchText,
@@ -119,6 +119,9 @@ const SIDEBAR_METRICS: Record<DisplayTextSize, SidebarMetrics> = {
 
 const SEARCH_HIGHLIGHT_BACKGROUND = "rgba(127, 134, 191, 0.24)";
 const EMPTY_SEARCH_TOKENS: readonly string[] = [];
+// Cap highlighted ranges so a very short/common query can't produce a huge tree of
+// nested Text spans on native.
+const MAX_HIGHLIGHT_RANGES = 32;
 
 function highlightText(
   text: string,
@@ -130,12 +133,13 @@ function highlightText(
   for (const token of tokens) {
     if (!token) continue;
     let cursor = 0;
-    while (cursor <= lower.length) {
+    while (cursor <= lower.length && ranges.length < MAX_HIGHLIGHT_RANGES) {
       const index = lower.indexOf(token, cursor);
       if (index < 0) break;
       ranges.push([index, index + token.length]);
       cursor = index + token.length;
     }
+    if (ranges.length >= MAX_HIGHLIGHT_RANGES) break;
   }
   if (ranges.length === 0) return [{ text, match: false }];
   ranges.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
@@ -730,6 +734,17 @@ export function AgentHudView({
   );
 
   const infoRpc = useRpc(agentSummaryInfoRpc);
+  const logRpc = useRpc(clientLogRpc);
+  const reportClientError = useCallback(
+    (message: string, detail?: string) => {
+      void logRpc({
+        level: "error",
+        message: message.slice(0, 500),
+        ...(detail ? { detail: detail.slice(0, 4000) } : {}),
+      }).catch(() => {});
+    },
+    [logRpc],
+  );
   const summaryInfo = useQuery({
     queryKey: ["agent-hud", "model"],
     queryFn: () => infoRpc({}),
@@ -789,7 +804,7 @@ export function AgentHudView({
     orderBy: (left, right) => agentOrder(left, right, now, guidanceKeys),
   });
   const openCount = agents.length - closedAgents.length;
-  const transcriptSearch = useTranscriptSearch(agents, query);
+  const transcriptSearch = useTranscriptSearch(agents, query, reportClientError);
   const metadataMatches = useMemo(() => {
     const keys = new Set<string>();
     for (const ref of agents) {

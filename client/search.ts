@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRef } from "@getpaseo/plugin/client";
-import { fetchAgentHistory, type TimelineEntry } from "./activity";
+import {
+  forEachAgentHistoryPage,
+  type TimelineEntry,
+} from "./activity";
 
 export interface TranscriptMatch {
   role: "user" | "assistant" | "tool" | "error";
@@ -21,12 +24,40 @@ interface CacheEntry {
 
 const CACHE_TTL_MS = 20_000;
 const FAILURE_TTL_MS = 5_000;
-const MAX_ENTRIES = 200;
+// Keep only a small working set of parsed transcripts in memory. Mobile clients have tight
+// JS heaps, and a search only scans one agent per worker at a time.
+const MAX_CACHED_AGENTS = 4;
+const MAX_HISTORY_ENTRIES = 200;
 const CONCURRENCY = 4;
 const DEBOUNCE_MS = 180;
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<CacheEntry>>();
+
+function cacheGet(key: string): CacheEntry | undefined {
+  const existing = cache.get(key);
+  if (!existing) return undefined;
+  // Refresh recency for the LRU working set.
+  cache.delete(key);
+  cache.set(key, existing);
+  return existing;
+}
+
+function cacheSet(key: string, entry: CacheEntry): void {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > MAX_CACHED_AGENTS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/** Drop parsed transcript pages held for conversation search (e.g. when the view unmounts). */
+export function clearTranscriptSearchCache(): void {
+  cache.clear();
+  inflight.clear();
+}
 
 /** Split a query into deduplicated lowercase tokens; supports quoted phrases. */
 export function tokenizeQuery(raw: string): string[] {
@@ -73,8 +104,7 @@ function toolSearchText(item: ToolCallItem): string {
   return parts.join(" · ");
 }
 
-function buildBlocks(entries: readonly TimelineEntry[] | null): SearchBlock[] {
-  if (!entries) return [];
+function buildBlocks(entries: readonly TimelineEntry[]): SearchBlock[] {
   const blocks: SearchBlock[] = [];
   for (const entry of entries) {
     const item = entry.item;
@@ -104,7 +134,7 @@ function buildBlocks(entries: readonly TimelineEntry[] | null): SearchBlock[] {
 
 async function loadBlocks(hostId: string, agentId: string): Promise<CacheEntry> {
   const key = `${hostId}:${agentId}`;
-  const existing = cache.get(key);
+  const existing = cacheGet(key);
   const now = Date.now();
   const ttl = existing?.failed ? FAILURE_TTL_MS : CACHE_TTL_MS;
   if (existing && now - existing.fetchedAt < ttl) return existing;
@@ -112,15 +142,24 @@ async function loadBlocks(hostId: string, agentId: string): Promise<CacheEntry> 
   if (running) return running;
   const promise = (async () => {
     try {
-      const entries = await fetchAgentHistory(hostId, agentId, MAX_ENTRIES);
-      const entry: CacheEntry = entries
-        ? { fetchedAt: Date.now(), blocks: buildBlocks(entries) }
+      const blocks: SearchBlock[] = [];
+      let loaded = true;
+      try {
+        loaded = await forEachAgentHistoryPage(
+          hostId,
+          agentId,
+          MAX_HISTORY_ENTRIES,
+          (entries) => {
+            blocks.push(...buildBlocks(entries));
+          },
+        );
+      } catch {
+        loaded = false;
+      }
+      const entry: CacheEntry = loaded
+        ? { fetchedAt: Date.now(), blocks }
         : { fetchedAt: Date.now(), blocks: [], failed: true };
-      cache.set(key, entry);
-      return entry;
-    } catch {
-      const entry: CacheEntry = { fetchedAt: Date.now(), blocks: [], failed: true };
-      cache.set(key, entry);
+      cacheSet(key, entry);
       return entry;
     } finally {
       inflight.delete(key);
@@ -158,9 +197,24 @@ function makeSnippet(text: string, tokens: readonly string[]): string {
   }
   const start = Math.max(0, Math.max(0, first) - 55);
   const end = Math.min(collapsed.length, start + 180);
-  return `${start > 0 ? "…" : ""}${collapsed.slice(start, end).trim()}${
-    end < collapsed.length ? "…" : ""
+  const from = start > 0 && start < collapsed.length ? adjustForSurrogate(collapsed, start, -1) : start;
+  const to = end < collapsed.length ? adjustForSurrogate(collapsed, end, 1) : end;
+  return `${from > 0 ? "…" : ""}${collapsed.slice(from, to).trim()}${
+    to < collapsed.length ? "…" : ""
   }`;
+}
+
+/** Avoid slicing through a UTF-16 surrogate pair (common in tool output with emoji). */
+function adjustForSurrogate(text: string, index: number, direction: -1 | 1): number {
+  const code = text.charCodeAt(index);
+  if (Number.isNaN(code)) return index;
+  if (direction < 0 && index > 0 && code >= 0xdc00 && code <= 0xdfff) {
+    return index - 1;
+  }
+  if (direction > 0 && index < text.length && code >= 0xd800 && code <= 0xdbff) {
+    return index + 1;
+  }
+  return index;
 }
 
 async function searchAgentTranscript(
@@ -174,7 +228,7 @@ async function searchAgentTranscript(
     const lower = block.text.toLowerCase();
     if (!tokens.every((token) => lower.includes(token))) continue;
     const hits = countHits(lower, tokens);
-    if (!best || hits >= best.hits) best = { block, hits };
+    if (!best || hits > best.hits) best = { block, hits };
   }
   if (!best) return null;
   return {
@@ -182,6 +236,13 @@ async function searchAgentTranscript(
     snippet: makeSnippet(best.block.text, tokens),
     hits: best.hits,
   };
+}
+
+function errorDetail(error: unknown): string {
+  if (error instanceof Error) {
+    return error.stack ? `${error.message}\n${error.stack}`.slice(0, 4000) : error.message;
+  }
+  return String(error).slice(0, 4000);
 }
 
 export interface TranscriptSearchState {
@@ -192,11 +253,14 @@ export interface TranscriptSearchState {
 export function useTranscriptSearch(
   agents: readonly AgentRef[],
   rawQuery: string,
+  onError?: (message: string, detail?: string) => void,
 ): TranscriptSearchState {
   const tokens = useMemo(() => tokenizeQuery(rawQuery), [rawQuery]);
   const tokenKey = tokens.join("\u0000");
   const agentsRef = useRef(agents);
   agentsRef.current = agents;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
   const agentsKey = useMemo(
     () =>
       agents
@@ -211,6 +275,13 @@ export function useTranscriptSearch(
     matches: {},
   });
 
+  useEffect(
+    () => () => {
+      clearTranscriptSearchCache();
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!enabled) {
       setState((prev) =>
@@ -223,24 +294,35 @@ export function useTranscriptSearch(
     let cancelled = false;
     setState({ searching: true, matches: {} });
     const searchTokens = tokenKey.length > 0 ? tokenKey.split("\u0000") : [];
-    const timer = setTimeout(async () => {
-      const queue = [...agentsRef.current];
-      const worker = async () => {
-        while (!cancelled) {
-          const ref = queue.shift();
-          if (!ref) return;
-          const match = await searchAgentTranscript(ref, searchTokens);
-          if (cancelled || !match) continue;
-          setState((prev) => ({
-            searching: prev.searching,
-            matches: { ...prev.matches, [ref.key]: match },
-          }));
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const queue = [...agentsRef.current];
+          const worker = async () => {
+            while (!cancelled) {
+              const ref = queue.shift();
+              if (!ref) return;
+              try {
+                const match = await searchAgentTranscript(ref, searchTokens);
+                if (cancelled || !match) continue;
+                setState((prev) => ({
+                  searching: prev.searching,
+                  matches: { ...prev.matches, [ref.key]: match },
+                }));
+              } catch (error) {
+                onErrorRef.current?.("Transcript search failed for one agent", errorDetail(error));
+              }
+            }
+          };
+          await Promise.all(
+            Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker()),
+          );
+        } catch (error) {
+          onErrorRef.current?.("Transcript search failed", errorDetail(error));
+        } finally {
+          if (!cancelled) setState((prev) => ({ ...prev, searching: false }));
         }
-      };
-      await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker()),
-      );
-      if (!cancelled) setState((prev) => ({ ...prev, searching: false }));
+      })();
     }, DEBOUNCE_MS);
     return () => {
       cancelled = true;

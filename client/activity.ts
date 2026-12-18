@@ -151,6 +151,59 @@ export async function fetchAgentTail(
   return fetchAgentTimeline(hostId, agentId, 8);
 }
 
+/**
+ * Walk recent timeline pages newest-first without building a second full history array.
+ * Returns false only when the first page cannot be read; a callback error also stops the walk.
+ */
+export async function forEachAgentHistoryPage(
+  hostId: string,
+  agentId: string,
+  maxEntries: number,
+  onPage: (entries: readonly TimelineEntry[]) => void,
+): Promise<boolean> {
+  try {
+    const client = getPaseoClient(hostId);
+    const handle = client.agents.ref(agentId);
+    const first = await handle.timeline.refetch({
+      direction: "tail",
+      limit: 100,
+      projection: "projected",
+    });
+    if (!first || first.error) return false;
+    const seen = new Set<string>();
+    const acceptPage = (entries: readonly TimelineEntry[]) => {
+      const fresh: TimelineEntry[] = [];
+      for (const entry of entries) {
+        const key = `${entry.seqStart}:${entry.seqEnd}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        fresh.push(entry);
+      }
+      if (fresh.length > 0) onPage(fresh);
+    };
+    acceptPage(first.entries);
+    let cursor = first.startCursor;
+    let hasOlder = first.hasOlder;
+    let pages = 1;
+    while (hasOlder && cursor && pages < 4 && seen.size < maxEntries) {
+      const older = await handle.timeline.refetch({
+        direction: "before",
+        cursor,
+        limit: 100,
+        projection: "projected",
+      });
+      if (!older || older.error || older.entries.length === 0) break;
+      acceptPage(older.entries);
+      cursor = older.startCursor;
+      hasOlder = older.hasOlder;
+      pages += 1;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchAgentHistory(
   hostId: string,
   agentId: string,
