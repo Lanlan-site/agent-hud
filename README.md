@@ -4,6 +4,8 @@ An **agent-first sidebar for Paseo**: a live, glanceable heads-up display for ev
 top-level coding agent across all connected hosts — with stable one-line AI
 summaries, attention cues, pins, search, and cost guards.
 
+Repository: https://github.com/Lanlan-site/agent-hud
+
 Plugin ID: `agent-hud` · Sidebar view: **Agents** · Settings screen: **Display & summaries**
 
 ## Why it exists
@@ -185,7 +187,7 @@ active icon is colored by status.
 ### From GitHub
 
 ```bash
-paseo plugin add git:wchest/agent-hud
+paseo plugin add git:Lanlan-site/agent-hud
 ```
 
 Then in Paseo:

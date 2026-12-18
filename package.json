@@ -3,6 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lanlan-site/agent-hud.git"
+  },
   "description": "An agent-first heads-up display for Paseo: live one-line summaries, guidance signals, and search across every connected host.",
   "files": [
     "paseo-plugin.json",
